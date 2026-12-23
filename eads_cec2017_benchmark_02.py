@@ -66,7 +66,7 @@ from mealpy.sota_based import IMODE, LSHADEcnEpSin
 from opfunu.cec_based import cec2017
 
 # 从独立的 eads.py 模块同时导入 EADS 与重构后的 CoBiDE 算法类
-from eads_test import EADS, CoBiDE
+from eads_test import EADS, CoBiDE, jSO, IPOP_CMA_ES
 
 
 # ==============================================================================
@@ -114,6 +114,8 @@ ALGORITHMS_DICT = {
     ),
     "LSHADE-cnEpSin": LSHADEcnEpSin.OriginalLSHADEcnEpSin,
     "GSKA":           GSKA.DevGSKA if hasattr(GSKA, "DevGSKA") else GSKA.OriginalGSKA,
+    "jSO":            jSO,             # IEEE CEC-2017 top adaptive DE baseline
+    "IPOP-CMA-ES":    IPOP_CMA_ES,     # Official pycma IPOP-CMA-ES restart baseline
 
     # --- 备选扩展对比算法 (含 KBS 近年代表性算法，随时取消注释即可加入测试) ---
     # "OriginalL-SHADE": SHADE.OriginalL_SHADE if hasattr(SHADE, "OriginalL_SHADE") else SHADE.L_SHADE,
@@ -1070,6 +1072,8 @@ def analyze_and_plot_from_directory(
         "L-SHADE":        "#2ca02c",  # 森林绿
         "LSHADE-cnEpSin": "#9467bd",  # 典雅紫
         "GSKA":           "#bcbd22",  # 橄榄黄
+        "jSO":            "#008b8b",  # Dark cyan
+        "IPOP-CMA-ES":    "#e377c2",  # Magenta
         "EO":             "#e377c2",  # 玫粉 (KBS 2020)
         "FLA":            "#7f7f7f",  # 岩石灰 (KBS 2023)
         "IMODE":          "#393b79",  # 靛蓝
@@ -1087,6 +1091,8 @@ def analyze_and_plot_from_directory(
         "L-SHADE":        ":",
         "LSHADE-cnEpSin": "--",
         "GSKA":           "--",
+        "jSO":            "-.",
+        "IPOP-CMA-ES":    ":",
         "EO":             "-.",
         "FLA":            ":",
         "IMODE":          "-.",

@@ -1,8 +1,8 @@
 """
 Section 5.1: Classical Continuous Constrained Engineering Design Benchmarks
 ===========================================================================
-Evaluates EADS against the same 7 peer optimizers from Section 4
-(JADE, SaDE, SHADE, CoBiDE, L-SHADE, LSHADE-cnEpSin, GSKA) on 5 classical
+Evaluates EADS against the same 9 peer optimizers from Section 4
+(JADE, SaDE, SHADE, CoBiDE, L-SHADE, LSHADE-cnEpSin, GSKA, jSO, IPOP-CMA-ES) on 5 classical
 continuous constrained mechanical engineering design problems:
   1. WBD  : Welded Beam Design (D = 4, 7 inequality constraints)
   2. PVD  : Pressure Vessel Design - continuous relaxation (D = 4, 4 constraints)
@@ -12,7 +12,7 @@ continuous constrained mechanical engineering design problems:
 
 Constraint handling:
   Scale-normalized exact exterior penalty function (linear + quadratic terms)
-  shared identically across all 8 optimizers. Post-run evaluation audits exact
+  shared identically across all 10 optimizers. Post-run evaluation audits exact
   raw objective values f(x), exact raw constraint values g_m(x), maximum
   violation max(0, max_m g_m(x)), and feasibility rate (FR%) across N_RUNS.
 
@@ -341,7 +341,7 @@ def load_optimizer_registry():
         from mealpy.evolutionary_based import DE, SHADE
         from mealpy.human_based import GSKA
         from mealpy.sota_based import LSHADEcnEpSin
-        from eads_test import EADS, CoBiDE
+        from eads_test import EADS, CoBiDE, jSO, IPOP_CMA_ES
     except Exception as exc:
         raise RuntimeError(
             f"Failed to import mealpy/eads_test under Python executable: {sys.executable}\n"
@@ -365,6 +365,8 @@ def load_optimizer_registry():
         "L-SHADE": lshade_cls,
         "LSHADE-cnEpSin": LSHADEcnEpSin.OriginalLSHADEcnEpSin,
         "GSKA": gska_cls,
+        "jSO": jSO,
+        "IPOP-CMA-ES": IPOP_CMA_ES,
         "EADS": EADS,
     }
     return algs, FloatVar, EADS
@@ -693,6 +695,8 @@ def plot_convergence_grid(records_map, problem_codes, alg_names, results_dir, us
         "ytick.direction": "in",
         "xtick.top": True,
         "ytick.right": True,
+        "pdf.fonttype": 42,
+        "ps.fonttype": 42,
     })
 
     n_probs = len(problem_codes)
@@ -708,6 +712,8 @@ def plot_convergence_grid(records_map, problem_codes, alg_names, results_dir, us
         "L-SHADE": "#8c564b",
         "LSHADE-cnEpSin": "#e377c2",
         "GSKA": "#7f7f7f",
+        "jSO": "#008b8b",
+        "IPOP-CMA-ES": "#bcbd22",
         "EADS": "#d62728",
     }
 

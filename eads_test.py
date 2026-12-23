@@ -547,3 +547,372 @@ class CoBiDE(Optimizer):
         new_pop_cr = np.array([self._sample_cobide_cr() for _ in range(self.pop_size)], dtype=float)
         self.pop_sf = np.where(is_successful, self.pop_sf, new_pop_sf)
         self.pop_cr = np.where(is_successful, self.pop_cr, new_pop_cr)
+
+
+class jSO(Optimizer):
+    """
+    jSO: Single Objective Real-Parameter Optimization (Brest et al., IEEE CEC 2017).
+    Implemented as a Mealpy-compatible Optimizer with strict FE-budget alignment:
+      1. Weighted mutation DE/current-to-pbest-w/1/bin with three-stage F_w scaling
+         (0.7*F for tau < 0.2, 0.8*F for 0.2 <= tau < 0.4, 1.2*F for tau >= 0.4).
+      2. Stage-clamped parameter sampling (CR >= 0.7 for tau < 0.25, CR >= 0.6 for
+         0.25 <= tau < 0.50; F <= 0.7 for tau < 0.60).
+      3. Cyclic historical memory (H = 5) initialized at M_F = 0.3, M_CR = 0.8,
+         with the last slot permanently fixed at (0.9, 0.9) and updated via
+         0.5 * (M_old + mean_WL).
+      4. Linearly decreasing elite rate p from p_max = 0.25 to p_min = 0.125 and
+         Linear Population Size Reduction (LPSR) down to min_pop_size = 4.
+      5. FE-metered stepping inside evolve(epoch) so total evaluations match
+         (epoch + 1) * init_pop_size and history aligns with the shared FE axis.
+    """
+
+    def __init__(
+        self,
+        epoch=600,
+        pop_size=100,
+        H=5,
+        arc_rate=1.4,
+        p_max=0.25,
+        p_min=0.125,
+        min_pop_size=4,
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        self.epoch = self.validator.check_int("epoch", epoch, [1, 100000])
+        self.pop_size = self.validator.check_int("pop_size", pop_size, [10, 10000])
+        self.H = max(2, int(H))
+        self.arc_rate = float(arc_rate)
+        self.p_max = float(p_max)
+        self.p_min = float(p_min)
+        self.min_pop_size = max(4, int(min_pop_size))
+        self.sort_flag = False
+
+    def initialize_variables(self):
+        self.dim = self.problem.n_dims
+        self.init_pop_size = int(self.pop_size)
+        self.max_fes = int((self.epoch + 1) * self.init_pop_size)
+        # Initial population is already evaluated by Mealpy before epoch 1.
+        self.fe_used = int(self.init_pop_size)
+        self.M_F = np.full(self.H, 0.3, dtype=float)
+        self.M_CR = np.full(self.H, 0.8, dtype=float)
+        # Fix the last memory slot at (0.9, 0.9) per Brest et al. (2017).
+        self.M_F[self.H - 1] = 0.9
+        self.M_CR[self.H - 1] = 0.9
+        self.k_mem = 0
+        self.archive = []
+        self.cur_pop = None
+        self.best_agent = None
+
+    def _bound_constraint(self, vec, parent_vec):
+        """Midpoint bounce-back boundary repair."""
+        lb = self.problem.lb
+        ub = self.problem.ub
+        vec = np.where(vec < lb, (parent_vec + lb) / 2.0, vec)
+        vec = np.where(vec > ub, (parent_vec + ub) / 2.0, vec)
+        return vec
+
+    def _is_better(self, agent_a, agent_b):
+        return self.compare_target(agent_a.target, agent_b.target, self.problem.minmax)
+
+    def _sort_agents(self, agents):
+        reverse = self.problem.minmax != "min"
+        return sorted(agents, key=lambda ag: ag.target.fitness, reverse=reverse)
+
+    def _ensure_initialized(self):
+        if self.cur_pop is None:
+            self.cur_pop = list(self.pop)
+            sorted_init = self._sort_agents(self.cur_pop)
+            self.best_agent = sorted_init[0]
+
+    def _run_one_generation(self):
+        cur_n = len(self.cur_pop)
+        if cur_n < 4 or self.fe_used >= self.max_fes:
+            return
+
+        sorted_pop = self._sort_agents(self.cur_pop)
+        self.cur_pop = sorted_pop
+        if self._is_better(sorted_pop[0], self.best_agent):
+            self.best_agent = sorted_pop[0]
+
+        tau = min(1.0, self.fe_used / float(self.max_fes))
+        p_rate = self.p_max - (self.p_max - self.p_min) * tau
+        p_count = max(2, min(cur_n, int(round(p_rate * cur_n))))
+
+        S_F, S_CR, delta_f = [], [], []
+        new_pop = list(self.cur_pop)
+        archive_additions = []
+
+        for i in range(cur_n):
+            if self.fe_used >= self.max_fes:
+                break
+
+            parent = self.cur_pop[i]
+            parent_sol = parent.solution
+            parent_fit = parent.target.fitness
+
+            r_mem = int(self.generator.integers(0, self.H))
+            m_cr = self.M_CR[r_mem]
+            m_f = self.M_F[r_mem]
+
+            # Sample CR with terminal-value handling and stage clamping.
+            if m_cr < 0.0:
+                cr = 0.0
+            else:
+                cr = float(np.clip(self.generator.normal(m_cr, 0.1), 0.0, 1.0))
+            if tau < 0.25:
+                cr = max(cr, 0.7)
+            elif tau < 0.50:
+                cr = max(cr, 0.6)
+
+            # Sample F from Cauchy(m_f, 0.1) with positive resampling and stage clamping.
+            while True:
+                f_val = float(self.generator.standard_cauchy() * 0.1 + m_f)
+                if f_val > 0.0:
+                    f_val = min(1.0, f_val)
+                    break
+            if tau < 0.60 and f_val > 0.7:
+                f_val = 0.7
+
+            # Three-stage weighted elite traction factor F_w.
+            if tau < 0.20:
+                fw_val = 0.7 * f_val
+            elif tau < 0.40:
+                fw_val = 0.8 * f_val
+            else:
+                fw_val = 1.2 * f_val
+
+            pbest_idx = int(self.generator.integers(0, p_count))
+            x_pbest = self.cur_pop[pbest_idx].solution
+
+            r1 = i
+            while r1 == i:
+                r1 = int(self.generator.integers(0, cur_n))
+            x_r1 = self.cur_pop[r1].solution
+
+            total_pool = cur_n + len(self.archive)
+            r2 = i
+            while r2 == i or r2 == r1:
+                r2 = int(self.generator.integers(0, total_pool))
+            x_r2 = (
+                self.cur_pop[r2].solution
+                if r2 < cur_n
+                else self.archive[r2 - cur_n]
+            )
+
+            # Weighted mutation: DE/current-to-pbest-w/1
+            v = parent_sol + fw_val * (x_pbest - parent_sol) + f_val * (x_r1 - x_r2)
+            v = self._bound_constraint(v, parent_sol)
+
+            # Binomial crossover with guaranteed mutated coordinate j_rand.
+            mask = self.generator.uniform(0.0, 1.0, self.dim) < cr
+            mask[int(self.generator.integers(0, self.dim))] = True
+            u = np.where(mask, v, parent_sol)
+            u = self._bound_constraint(u, parent_sol)
+
+            trial = self.generate_agent(u)
+            self.fe_used += 1
+
+            if self._is_better(trial, parent):
+                diff = abs(parent_fit - trial.target.fitness)
+                if diff > 0.0:
+                    S_F.append(f_val)
+                    S_CR.append(cr)
+                    delta_f.append(diff)
+                    archive_additions.append(parent_sol.copy())
+                new_pop[i] = trial
+                if self._is_better(trial, self.best_agent):
+                    self.best_agent = trial
+
+        self.cur_pop = new_pop
+
+        # Update external archive with random eviction when exceeding capacity.
+        max_arc = int(round(self.arc_rate * len(self.cur_pop)))
+        if max_arc > 0 and archive_additions:
+            self.archive.extend(archive_additions)
+            while len(self.archive) > max_arc:
+                del self.archive[int(self.generator.integers(0, len(self.archive)))]
+        elif max_arc <= 0:
+            self.archive = []
+
+        # Update historical memory slots 0 .. H-2 (slot H-1 remains fixed at 0.9).
+        if len(S_F) > 0 and self.H > 1:
+            df_arr = np.asarray(delta_f, dtype=float)
+            df_sum = float(np.sum(df_arr))
+            if df_sum > 0.0:
+                w = df_arr / df_sum
+                sf_arr = np.asarray(S_F, dtype=float)
+                scr_arr = np.asarray(S_CR, dtype=float)
+
+                mean_wl_f = float(np.sum(w * (sf_arr ** 2)) / np.sum(w * sf_arr))
+                self.M_F[self.k_mem] = 0.5 * (self.M_F[self.k_mem] + mean_wl_f)
+
+                if self.M_CR[self.k_mem] < 0.0 or float(np.max(scr_arr)) == 0.0:
+                    self.M_CR[self.k_mem] = -1.0
+                else:
+                    denom_cr = float(np.sum(w * scr_arr))
+                    if denom_cr > 0.0:
+                        mean_wl_cr = float(np.sum(w * (scr_arr ** 2)) / denom_cr)
+                        self.M_CR[self.k_mem] = 0.5 * (self.M_CR[self.k_mem] + mean_wl_cr)
+                    else:
+                        self.M_CR[self.k_mem] = -1.0
+
+                self.k_mem = (self.k_mem + 1) % (self.H - 1)
+
+        # Linear Population Size Reduction (LPSR).
+        plan_n = int(
+            round(
+                ((self.min_pop_size - self.init_pop_size) / float(self.max_fes)) * self.fe_used
+                + self.init_pop_size
+            )
+        )
+        plan_n = max(self.min_pop_size, min(len(self.cur_pop), plan_n))
+        if plan_n < len(self.cur_pop):
+            self.cur_pop = self._sort_agents(self.cur_pop)[:plan_n]
+            new_max_arc = int(round(self.arc_rate * plan_n))
+            while len(self.archive) > new_max_arc:
+                del self.archive[int(self.generator.integers(0, len(self.archive)))]
+
+    def evolve(self, epoch):
+        self._ensure_initialized()
+        target_fes = min(self.max_fes, int((epoch + 1) * self.init_pop_size))
+        while self.fe_used < target_fes and self.fe_used < self.max_fes:
+            self._run_one_generation()
+
+        # Sync best-so-far into self.pop so Mealpy updates g_best and history accurately.
+        self.pop[0] = self.best_agent
+
+
+class IPOP_CMA_ES(Optimizer):
+    """
+    IPOP-CMA-ES: Restart CMA-ES with Increasing Population Size (Auger & Hansen, 2005).
+    Wraps the official pycma (`cma.CMAEvolutionStrategy`) ask/tell interface inside a
+    Mealpy-compatible Optimizer with:
+      1. Unit-cube normalization z in [0, 1]^D for scale invariance across both
+         uniform CEC bounds and heterogeneous engineering bounds.
+      2. Canonical IPOP restart policy: starts at lambda_0 = 4 + floor(3 * ln(D))
+         and doubles population size (incpopsize = 2) on every stagnation stop.
+      3. Strict FE-metered stepping inside evolve(epoch) so total evaluations match
+         (epoch + 1) * pop_size and convergence curves align with the shared FE axis.
+    """
+
+    def __init__(
+        self,
+        epoch=600,
+        pop_size=100,
+        sigma0=0.3,
+        incpopsize=2,
+        max_restarts=9,
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        self.epoch = self.validator.check_int("epoch", epoch, [1, 100000])
+        self.pop_size = self.validator.check_int("pop_size", pop_size, [10, 10000])
+        self.sigma0 = float(sigma0)
+        self.incpopsize = max(1, int(incpopsize))
+        self.max_restarts = max(0, int(max_restarts))
+        self.sort_flag = False
+
+    def initialize_variables(self):
+        try:
+            import cma  # noqa: F401
+        except ImportError as exc:
+            raise ImportError(
+                "IPOP_CMA_ES requires the official 'cma' (pycma) package. "
+                "Install it via: pip install cma"
+            ) from exc
+
+        self.dim = self.problem.n_dims
+        self.lb = np.asarray(self.problem.lb, dtype=float)
+        self.ub = np.asarray(self.problem.ub, dtype=float)
+        self.span = np.where(self.ub > self.lb, self.ub - self.lb, 1.0)
+        self.init_pop_size = int(self.pop_size)
+        self.max_fes = int((self.epoch + 1) * self.init_pop_size)
+        # Count Mealpy's initial population evaluations toward the shared FE budget.
+        self.fe_used = int(self.init_pop_size)
+        self.base_lambda = int(4 + np.floor(3.0 * np.log(max(2, self.dim))))
+        self.cur_lambda = self.base_lambda
+        self.restart_count = 0
+        self.es = None
+        self.best_agent = None
+
+    def _is_better(self, agent_a, agent_b):
+        return self.compare_target(agent_a.target, agent_b.target, self.problem.minmax)
+
+    def _to_problem_space(self, z_vec):
+        z_clipped = np.clip(np.asarray(z_vec, dtype=float), 0.0, 1.0)
+        return self.lb + z_clipped * self.span
+
+    def _to_unit_space(self, x_vec):
+        x_arr = np.asarray(x_vec, dtype=float)
+        return np.clip((x_arr - self.lb) / self.span, 0.0, 1.0)
+
+    def _start_new_es(self, x0_unit):
+        import cma
+
+        rem_fes = max(1, self.max_fes - self.fe_used)
+        eff_lambda = max(4, min(int(self.cur_lambda), rem_fes))
+        cma_seed = int(self.generator.integers(1, 2**31 - 1))
+        opts = {
+            "bounds": [0.0, 1.0],
+            "popsize": eff_lambda,
+            "maxfevals": rem_fes,
+            "seed": cma_seed,
+            "verbose": -9,
+            "verb_disp": 0,
+            "verb_log": 0,
+        }
+        self.es = cma.CMAEvolutionStrategy(x0_unit.tolist(), self.sigma0, opts)
+
+    def _ensure_initialized(self):
+        if self.best_agent is None:
+            reverse = self.problem.minmax != "min"
+            sorted_init = sorted(self.pop, key=lambda ag: ag.target.fitness, reverse=reverse)
+            self.best_agent = sorted_init[0]
+            x0_unit = np.clip(self._to_unit_space(self.best_agent.solution), 0.05, 0.95)
+            self._start_new_es(x0_unit)
+
+    def _trigger_ipop_restart(self):
+        self.restart_count += 1
+        if self.restart_count <= self.max_restarts:
+            self.cur_lambda = int(self.cur_lambda * self.incpopsize)
+        x0_unit = self.generator.uniform(0.1, 0.9, self.dim)
+        self._start_new_es(x0_unit)
+
+    def evolve(self, epoch):
+        self._ensure_initialized()
+        target_fes = min(self.max_fes, int((epoch + 1) * self.init_pop_size))
+
+        while self.fe_used < target_fes and self.fe_used < self.max_fes:
+            if self.es is None or self.es.stop():
+                self._trigger_ipop_restart()
+
+            solutions = self.es.ask()
+            rem_fes = self.max_fes - self.fe_used
+            if rem_fes <= 0:
+                break
+
+            if len(solutions) > rem_fes:
+                # Truncate final batch to respect exact FE budget without calling tell().
+                for z_vec in solutions[:rem_fes]:
+                    agent = self.generate_agent(self._to_problem_space(z_vec))
+                    self.fe_used += 1
+                    if self._is_better(agent, self.best_agent):
+                        self.best_agent = agent
+                break
+
+            fits = []
+            for z_vec in solutions:
+                agent = self.generate_agent(self._to_problem_space(z_vec))
+                self.fe_used += 1
+                if self._is_better(agent, self.best_agent):
+                    self.best_agent = agent
+                fit_val = float(agent.target.fitness)
+                fits.append(fit_val if self.problem.minmax == "min" else -fit_val)
+
+            try:
+                self.es.tell(solutions, fits)
+            except Exception:
+                self._trigger_ipop_restart()
+
+        # Sync best-so-far into self.pop so Mealpy updates g_best and history accurately.
+        self.pop[0] = self.best_agent

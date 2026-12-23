@@ -1,8 +1,8 @@
 """
 Section 5.2: High-Dimensional Continuous Engineering Design Case Studies
 ========================================================================
-Evaluates EADS against the same 7 peer optimizers from Section 4
-(JADE, SaDE, SHADE, CoBiDE, L-SHADE, LSHADE-cnEpSin, GSKA) on two genuinely
+Evaluates EADS against the same 9 peer optimizers from Section 4
+(JADE, SaDE, SHADE, CoBiDE, L-SHADE, LSHADE-cnEpSin, GSKA, jSO, IPOP-CMA-ES) on two genuinely
 high-dimensional, strongly coupled continuous engineering design problems:
 
   Case 1 (TRUSS72, D = 72):
@@ -19,7 +19,7 @@ high-dimensional, strongly coupled continuous engineering design problems:
 
 Constraint handling:
   Scale-normalized exact exterior penalty (linear + quadratic violation) shared
-  identically across all 8 optimizers, with post-run raw objective, constraint
+  identically across all 10 optimizers, with post-run raw objective, constraint
   violation, and feasibility rate (FR%) auditing.
 
 Outputs (saved under ./sec52_engineering_results/ by default):
@@ -485,7 +485,7 @@ def load_optimizer_registry():
         from mealpy.evolutionary_based import DE, SHADE
         from mealpy.human_based import GSKA
         from mealpy.sota_based import LSHADEcnEpSin
-        from eads_test import EADS, CoBiDE
+        from eads_test import EADS, CoBiDE, jSO, IPOP_CMA_ES
     except Exception as exc:
         raise RuntimeError(
             f"Failed to import mealpy/eads_test under Python executable: {sys.executable}\n"
@@ -509,6 +509,8 @@ def load_optimizer_registry():
         "L-SHADE": lshade_cls,
         "LSHADE-cnEpSin": LSHADEcnEpSin.OriginalLSHADEcnEpSin,
         "GSKA": gska_cls,
+        "jSO": jSO,
+        "IPOP-CMA-ES": IPOP_CMA_ES,
         "EADS": EADS,
     }
     return algs, FloatVar, EADS
@@ -816,6 +818,8 @@ def plot_sec52_figure(records_map, case_codes, alg_names, results_dir, usetex=Fa
         "ytick.direction": "in",
         "xtick.top": True,
         "ytick.right": True,
+        "pdf.fonttype": 42,
+        "ps.fonttype": 42,
     })
 
     palette = {
@@ -826,6 +830,8 @@ def plot_sec52_figure(records_map, case_codes, alg_names, results_dir, usetex=Fa
         "L-SHADE": "#8c564b",
         "LSHADE-cnEpSin": "#e377c2",
         "GSKA": "#7f7f7f",
+        "jSO": "#008b8b",
+        "IPOP-CMA-ES": "#bcbd22",
         "EADS": "#d62728",
     }
 
